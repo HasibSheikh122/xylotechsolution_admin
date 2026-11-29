@@ -8,7 +8,7 @@ on:
 
 jobs:
   build_windows_installers:
-    name: Build Windows (.msix & Setup Installer)
+    name: Build Windows (.exe, Setup & ZIP)
     runs-on: windows-latest
     steps:
       - name: Checkout Code
@@ -36,8 +36,7 @@ jobs:
           import os, re, xml.etree.ElementTree as ET
           from PIL import Image, ImageDraw
 
-          svg_path = "assets/logo/xylo_logo.svg"
-          root = ET.parse(svg_path).getroot()
+          root = ET.parse("assets/logo/xylo_logo.svg").getroot()
           vb = [float(x) for x in root.attrib.get("viewBox", "0 0 260 146").replace(",", " ").split()]
           vx, vy, vw, vh = vb[0], vb[1], vb[2], vb[3]
 
@@ -71,17 +70,74 @@ jobs:
       - name: Build Windows Release
         run: flutter build windows --release --no-tree-shake-icons
 
-      - name: Package Windows Release ZIP
+      - name: Package Windows ZIP & Single Portable EXE
         shell: pwsh
         run: |
-          $rel = (Get-ChildItem -Path "build\windows" -Recurse -Directory -Filter "Release" | Select-Object -First 1).FullName
-          Compress-Archive -Path "$rel\*" -DestinationPath "XyloTechSolution_Admin_Windows.zip" -Force
+          $exeFile = Get-ChildItem -Path "build\windows" -Recurse -File -Filter "*.exe" |
+            Where-Object { $_.DirectoryName -match "runner\\Release$" } |
+            Select-Object -First 1
+          if (-not $exeFile) { throw "Could not find compiled Windows .exe inside runner\Release" }
+          $rel = $exeFile.DirectoryName
+          $exeName = $exeFile.Name
+          Write-Host "Found release dir: $rel ($exeName)"
+
+          New-Item -ItemType Directory -Force -Path dist_windows | Out-Null
+          Compress-Archive -Path "$rel\*" -DestinationPath "dist_windows\XyloTechSolution_Admin_Windows.zip" -Force
+
+          $buildTag = "build_${{ github.run_number }}"
+          $launcherCode = @"
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          using System.IO.Compression;
+          using System.Reflection;
+
+          class Program {
+              [STAThread]
+              static void Main() {
+                  string baseDir = Path.Combine(
+                      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                      "XyloTechSolutionAdminPortable",
+                      "$buildTag"
+                  );
+                  string exePath = Path.Combine(baseDir, "$exeName");
+                  if (!File.Exists(exePath)) {
+                      Directory.CreateDirectory(baseDir);
+                      string zipPath = Path.Combine(baseDir, "app.zip");
+                      using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.zip"))
+                      using (FileStream fs = File.Create(zipPath)) {
+                          s.CopyTo(fs);
+                      }
+                      ZipFile.ExtractToDirectory(zipPath, baseDir);
+                      File.Delete(zipPath);
+                  }
+                  ProcessStartInfo psi = new ProcessStartInfo(exePath);
+                  psi.WorkingDirectory = baseDir;
+                  Process.Start(psi);
+              }
+          }
+          "@
+          Set-Content -Path "dist_windows\launcher.cs" -Value $launcherCode -Encoding UTF8
+
+          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $iconArg = "/win32icon:windows\runner\resources\app_icon.ico"
+          & $csc /nologo /target:winexe /optimize+ $iconArg `
+            /r:System.IO.Compression.FileSystem.dll `
+            /resource:dist_windows\XyloTechSolution_Admin_Windows.zip,app.zip `
+            /out:dist_windows\XyloTechSolution_Admin_Portable.exe `
+            dist_windows\launcher.cs
+
+      - name: Upload Windows Single Portable EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Portable-EXE
+          path: dist_windows/XyloTechSolution_Admin_Portable.exe
 
       - name: Upload Windows Ready-to-Run Package
         uses: actions/upload-artifact@v4
         with:
           name: Windows-App-Package-ZIP
-          path: XyloTechSolution_Admin_Windows.zip
+          path: dist_windows/XyloTechSolution_Admin_Windows.zip
 
       - name: Generate Windows Setup Wizard (Desktop & Start Menu Installer)
         continue-on-error: true
@@ -90,7 +146,11 @@ jobs:
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
-          $rel = (Get-ChildItem -Path "build\windows" -Recurse -Directory -Filter "Release" | Select-Object -First 1).FullName
+          $exeFile = Get-ChildItem -Path "build\windows" -Recurse -File -Filter "*.exe" |
+            Where-Object { $_.DirectoryName -match "runner\\Release$" } |
+            Select-Object -First 1
+          $rel = $exeFile.DirectoryName
+          $exeName = $exeFile.Name
           $ico = (Resolve-Path "windows\runner\resources\app_icon.ico").Path
           $lines = @(
             "[Setup]",
@@ -99,7 +159,7 @@ jobs:
             "DefaultDirName={autopf}\XyloTechSolutionAdmin",
             "DefaultGroupName=XyloTechSolution Admin",
             "SetupIconFile=$ico",
-            "OutputDir=.",
+            "OutputDir=dist_windows",
             "OutputBaseFilename=XyloTechSolution_Admin_Setup",
             "Compression=lzma2",
             "SolidCompression=yes",
@@ -108,10 +168,10 @@ jobs:
             "[Files]",
             "Source: `"$rel\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
             "[Icons]",
-            "Name: `"{group}\XyloTechSolution Admin`"; Filename: `"{app}\xylotechsolution_admin.exe`"",
-            "Name: `"{autodesktop}\XyloTechSolution Admin`"; Filename: `"{app}\xylotechsolution_admin.exe`"; Tasks: desktopicon",
+            "Name: `"{group}\XyloTechSolution Admin`"; Filename: `"{app}\$exeName`"",
+            "Name: `"{autodesktop}\XyloTechSolution Admin`"; Filename: `"{app}\$exeName`"; Tasks: desktopicon",
             "[Run]",
-            "Filename: `"{app}\xylotechsolution_admin.exe`"; Description: `"Launch XyloTechSolution Admin`"; Flags: nowait postinstall skipifsilent"
+            "Filename: `"{app}\$exeName`"; Description: `"Launch XyloTechSolution Admin`"; Flags: nowait postinstall skipifsilent"
           )
           $lines | Set-Content -Path "installer.iss" -Encoding UTF8
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "installer.iss"
@@ -122,23 +182,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Windows-Full-Setup-Installer
-          path: XyloTechSolution_Admin_Setup.exe
-          if-no-files-found: ignore
-
-      - name: Generate Windows .msix Package (No-EXE Installer)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          flutter pub add --dev msix
-          dart run msix:create --build-windows false --dont-install-cert --logo-path=assets/logo/app_icon.png
-
-      - name: Upload Windows .msix App Package
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Windows-MSIX-App-Installer
-          path: build/windows/**/*.msix
+          path: dist_windows/XyloTechSolution_Admin_Setup.exe
           if-no-files-found: ignore
 
   build_android_apk:

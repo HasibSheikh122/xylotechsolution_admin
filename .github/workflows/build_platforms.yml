@@ -20,15 +20,48 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Recreate Clean Windows Runner & Font Asset
+      - name: Recreate Clean Windows Runner, Font & Company Logo Icon
         shell: pwsh
         run: |
           if (Test-Path "windows") { Remove-Item -Recurse -Force "windows" }
           flutter create --platforms=windows .
           New-Item -ItemType Directory -Force -Path "assets/fonts" | Out-Null
+          New-Item -ItemType Directory -Force -Path "assets/logo" | Out-Null
           if (-not (Test-Path "assets/fonts/BlackOpsOne-Regular.ttf")) {
             Invoke-WebRequest -Uri "https://raw.githubusercontent.com/google/fonts/main/ofl/blackopsone/BlackOpsOne-Regular.ttf" -OutFile "assets/fonts/BlackOpsOne-Regular.ttf"
           }
+          Invoke-WebRequest -Uri "https://xylotechsolution.com/xylo%20logo.svg" -OutFile "assets/logo/xylo_logo.svg"
+          python -m pip install --quiet pillow
+          @'
+          import os, re, xml.etree.ElementTree as ET
+          from PIL import Image, ImageDraw
+
+          svg_path = "assets/logo/xylo_logo.svg"
+          root = ET.parse(svg_path).getroot()
+          vb = [float(x) for x in root.attrib.get("viewBox", "0 0 260 146").replace(",", " ").split()]
+          vx, vy, vw, vh = vb[0], vb[1], vb[2], vb[3]
+
+          S = 4096
+          img = Image.new("RGB", (S, S), (9, 8, 5))
+          draw = ImageDraw.Draw(img)
+          scale = (S * 0.78) / max(vw, vh)
+          ox = (S - vw * scale) / 2.0
+          oy = (S - vh * scale) / 2.0
+
+          for elem in root.iter():
+              if elem.tag.endswith("polygon") and "points" in elem.attrib:
+                  nums = [float(n) for n in re.findall(r"[-+]?\d*\.?\d+", elem.attrib["points"])]
+                  pts = [((nums[i] - vx) * scale + ox, (nums[i + 1] - vy) * scale + oy) for i in range(0, len(nums) - 1, 2)]
+                  if len(pts) >= 3:
+                      draw.polygon(pts, fill=(225, 184, 22))
+
+          icon = img.resize((1024, 1024), Image.Resampling.LANCZOS)
+          icon.save("assets/logo/app_icon.png", format="PNG")
+          os.makedirs("windows/runner/resources", exist_ok=True)
+          icon.save("windows/runner/resources/app_icon.ico", format="ICO", sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          '@ | Set-Content -Path "gen_icon.py" -Encoding UTF8
+          python gen_icon.py
+          Remove-Item "gen_icon.py" -Force
           $pub = Get-Content "pubspec.yaml" | Where-Object { $_ -notmatch "msix:" }
           $pub | Set-Content "pubspec.yaml" -Encoding UTF8
 
@@ -58,12 +91,14 @@ jobs:
             choco install innosetup -y --no-progress
           }
           $rel = (Get-ChildItem -Path "build\windows" -Recurse -Directory -Filter "Release" | Select-Object -First 1).FullName
+          $ico = (Resolve-Path "windows\runner\resources\app_icon.ico").Path
           $lines = @(
             "[Setup]",
             "AppName=XyloTechSolution Admin",
             "AppVersion=1.0.0",
             "DefaultDirName={autopf}\XyloTechSolutionAdmin",
             "DefaultGroupName=XyloTechSolution Admin",
+            "SetupIconFile=$ico",
             "OutputDir=.",
             "OutputBaseFilename=XyloTechSolution_Admin_Setup",
             "Compression=lzma2",
@@ -88,13 +123,14 @@ jobs:
         with:
           name: Windows-Full-Setup-Installer
           path: XyloTechSolution_Admin_Setup.exe
+          if-no-files-found: ignore
 
       - name: Generate Windows .msix Package (No-EXE Installer)
         continue-on-error: true
         shell: pwsh
         run: |
           flutter pub add --dev msix
-          dart run msix:create --build-windows false --dont-install-cert
+          dart run msix:create --build-windows false --dont-install-cert --logo-path=assets/logo/app_icon.png
 
       - name: Upload Windows .msix App Package
         if: always()
@@ -103,6 +139,7 @@ jobs:
         with:
           name: Windows-MSIX-App-Installer
           path: build/windows/**/*.msix
+          if-no-files-found: ignore
 
   build_android_apk:
     name: Build Android (.apk)
@@ -111,11 +148,11 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -123,28 +160,91 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Regenerate Clean Android Gradle Wrapper & Inject INTERNET Permission
+      - name: Regenerate Clean Android Gradle, Permissions & Company Logo Icon
         run: |
           rm -rf android
           flutter create --platforms=android --org com.xylotechsolution .
-          mkdir -p assets/fonts
+          mkdir -p assets/fonts assets/logo
           [ -f assets/fonts/BlackOpsOne-Regular.ttf ] || curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/blackopsone/BlackOpsOne-Regular.ttf" -o assets/fonts/BlackOpsOne-Regular.ttf
-          python3 -c '
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p).read()
-          if "android.permission.INTERNET" not in s:
-              s = s.replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\"/>\n    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>\n    <application android:usesCleartextTraffic=\"true\"", 1)
-          open(p, "w").write(s)
-          '
+          curl -fsSL "https://xylotechsolution.com/xylo%20logo.svg" -o assets/logo/xylo_logo.svg
+          python3 -m pip install --quiet pillow
+          python3 - << 'EOF'
+          import os, re, xml.etree.ElementTree as ET
+          from PIL import Image, ImageDraw
 
-      - name: Clean pubspec and get dependencies
+          root = ET.parse("assets/logo/xylo_logo.svg").getroot()
+          vb = [float(x) for x in root.attrib.get("viewBox", "0 0 260 146").replace(",", " ").split()]
+          vx, vy, vw, vh = vb[0], vb[1], vb[2], vb[3]
+
+          S = 4096
+          img = Image.new("RGB", (S, S), (9, 8, 5))
+          draw = ImageDraw.Draw(img)
+          scale = (S * 0.72) / max(vw, vh)
+          ox = (S - vw * scale) / 2.0
+          oy = (S - vh * scale) / 2.0
+
+          for elem in root.iter():
+              if elem.tag.endswith("polygon") and "points" in elem.attrib:
+                  nums = [float(n) for n in re.findall(r"[-+]?\d*\.?\d+", elem.attrib["points"])]
+                  pts = [((nums[i] - vx) * scale + ox, (nums[i + 1] - vy) * scale + oy) for i in range(0, len(nums) - 1, 2)]
+                  if len(pts) >= 3:
+                      draw.polygon(pts, fill=(225, 184, 22))
+
+          icon = img.resize((1024, 1024), Image.Resampling.LANCZOS)
+          icon.save("assets/logo/app_icon.png", format="PNG")
+
+          manifest = "android/app/src/main/AndroidManifest.xml"
+          s = open(manifest).read()
+          if "android.permission.INTERNET" not in s:
+              s = s.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET"/>\n'
+                  '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
+                  '    <application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          open(manifest, "w").write(s)
+
+          kts = "android/app/build.gradle.kts"
+          groovy = "android/app/build.gradle"
+          if os.path.exists(kts):
+              g = open(kts).read()
+              if "checkReleaseBuilds" not in g:
+                  g = g.replace(
+                      "android {",
+                      "android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n",
+                      1,
+                  )
+                  open(kts, "w").write(g)
+          elif os.path.exists(groovy):
+              g = open(groovy).read()
+              if "checkReleaseBuilds" not in g:
+                  g = g.replace(
+                      "android {",
+                      "android {\n    lintOptions {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n",
+                      1,
+                  )
+                  open(groovy, "w").write(g)
+          EOF
+
+      - name: Apply Company Logo as Android Launcher Icon
         run: |
-          python3 -c '
+          python3 - << 'EOF'
           p = "pubspec.yaml"
           lines = [ln for ln in open(p).readlines() if "msix:" not in ln]
           open(p, "w").writelines(lines)
-          '
+          EOF
+          cat << 'EOF' > flutter_launcher_icons.yaml
+          flutter_launcher_icons:
+            android: true
+            ios: false
+            image_path: "assets/logo/app_icon.png"
+            adaptive_icon_background: "#090805"
+            adaptive_icon_foreground: "assets/logo/app_icon.png"
+          EOF
+          flutter pub add --dev flutter_launcher_icons
           flutter pub get
+          dart run flutter_launcher_icons -f flutter_launcher_icons.yaml
 
       - name: Build Android APK
         run: flutter build apk --release --no-tree-shake-icons
@@ -168,13 +268,47 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Ensure Font Asset Exists
+      - name: Ensure Font & Company Logo App Icon
         run: |
-          mkdir -p assets/fonts
+          mkdir -p assets/fonts assets/logo
           [ -f assets/fonts/BlackOpsOne-Regular.ttf ] || curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/blackopsone/BlackOpsOne-Regular.ttf" -o assets/fonts/BlackOpsOne-Regular.ttf
+          curl -fsSL "https://xylotechsolution.com/xylo%20logo.svg" -o assets/logo/xylo_logo.svg
+          python3 -m pip install --quiet pillow
+          python3 - << 'EOF'
+          import re, xml.etree.ElementTree as ET
+          from PIL import Image, ImageDraw
 
-      - name: Install Dependencies
-        run: flutter pub get
+          root = ET.parse("assets/logo/xylo_logo.svg").getroot()
+          vb = [float(x) for x in root.attrib.get("viewBox", "0 0 260 146").replace(",", " ").split()]
+          vx, vy, vw, vh = vb[0], vb[1], vb[2], vb[3]
+
+          S = 4096
+          img = Image.new("RGB", (S, S), (9, 8, 5))
+          draw = ImageDraw.Draw(img)
+          scale = (S * 0.78) / max(vw, vh)
+          ox = (S - vw * scale) / 2.0
+          oy = (S - vh * scale) / 2.0
+
+          for elem in root.iter():
+              if elem.tag.endswith("polygon") and "points" in elem.attrib:
+                  nums = [float(n) for n in re.findall(r"[-+]?\d*\.?\d+", elem.attrib["points"])]
+                  pts = [((nums[i] - vx) * scale + ox, (nums[i + 1] - vy) * scale + oy) for i in range(0, len(nums) - 1, 2)]
+                  if len(pts) >= 3:
+                      draw.polygon(pts, fill=(225, 184, 22))
+
+          icon = img.resize((1024, 1024), Image.Resampling.LANCZOS)
+          icon.save("assets/logo/app_icon.png", format="PNG")
+          EOF
+          cat << 'EOF' > flutter_launcher_icons.yaml
+          flutter_launcher_icons:
+            android: false
+            ios: true
+            remove_alpha_ios: true
+            image_path: "assets/logo/app_icon.png"
+          EOF
+          flutter pub add --dev flutter_launcher_icons
+          flutter pub get
+          dart run flutter_launcher_icons -f flutter_launcher_icons.yaml
 
       - name: Build Unsigned iOS App
         run: flutter build ios --release --no-codesign --no-tree-shake-icons

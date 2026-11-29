@@ -167,8 +167,9 @@ jobs:
           mkdir -p assets/fonts assets/logo
           [ -f assets/fonts/BlackOpsOne-Regular.ttf ] || curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/blackopsone/BlackOpsOne-Regular.ttf" -o assets/fonts/BlackOpsOne-Regular.ttf
           curl -fsSL "https://xylotechsolution.com/xylo%20logo.svg" -o assets/logo/xylo_logo.svg
-          python3 -m pip install --quiet pillow
-          python3 - << 'EOF'
+          python3 -m venv /tmp/icon_venv
+          /tmp/icon_venv/bin/pip install --quiet pillow
+          /tmp/icon_venv/bin/python - << 'EOF'
           import os, re, xml.etree.ElementTree as ET
           from PIL import Image, ImageDraw
 
@@ -273,8 +274,9 @@ jobs:
           mkdir -p assets/fonts assets/logo
           [ -f assets/fonts/BlackOpsOne-Regular.ttf ] || curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/blackopsone/BlackOpsOne-Regular.ttf" -o assets/fonts/BlackOpsOne-Regular.ttf
           curl -fsSL "https://xylotechsolution.com/xylo%20logo.svg" -o assets/logo/xylo_logo.svg
-          python3 -m pip install --quiet pillow
-          python3 - << 'EOF'
+          python3 -m venv /tmp/icon_venv
+          /tmp/icon_venv/bin/pip install --quiet pillow
+          /tmp/icon_venv/bin/python - << 'EOF'
           import re, xml.etree.ElementTree as ET
           from PIL import Image, ImageDraw
 
